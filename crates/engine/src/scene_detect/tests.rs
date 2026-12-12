@@ -181,9 +181,9 @@ fn background_job_is_applied_without_a_ui_frame_loop() {
 }
 
 /// A Scene Edit Detection job on V1's clip that is still running, with results that cut the clip
-/// `frames` in. It ends only when the test stores `finished` in the returned progress, so nothing
-/// depends on how fast the detection thread is.
-fn pending_job(s: &mut Session, id: u64, frames: i64) -> Arc<filmcraft_export::Progress> {
+/// `frames` in. It ends only when the test calls [`end`] on the returned job, so nothing depends on
+/// how fast the detection thread is.
+fn pending_job(s: &mut Session, id: u64, frames: i64) -> crate::Job {
     let seq = s.state.active_sequence.unwrap();
     let q = s.active_sequence().unwrap();
     let rate = q.settings.frame_rate;
@@ -198,30 +198,56 @@ fn pending_job(s: &mut Session, id: u64, frames: i64) -> Arc<filmcraft_export::P
         cuts: vec![cut],
     };
     let job = crate::Job::new(id, "Scene Edit Detection".into(), crate::JobKind::Other);
-    let progress = job.progress.clone();
-    s.jobs.push(job);
+    s.jobs.push(job.clone());
     let apply = super::SceneApply { cuts: true, subclips: false, markers: false };
     let results = Arc::new(std::sync::Mutex::new(Some(vec![scenes])));
     s.scene_jobs.push(super::PendingScene { job: id, seq, apply, results, epoch: s.document_epoch });
-    progress
+    job
+}
+
+/// End `job` as the detection worker does: progress finished, then the result.
+fn end(job: &crate::Job) {
+    job.progress.finished.store(true, std::sync::atomic::Ordering::Relaxed);
+    *job.result.lock().unwrap() = Some(Ok(filmcraft_export::Report::default()));
+}
+
+#[test]
+fn a_job_between_finished_and_its_result_is_neither_applied_nor_past_a_cancel() {
+    // the worker marks its progress finished just before it stores the result: in between,
+    // `jobs.list` still says the job runs, so a command must not apply it and a cancel still counts (#4145)
+    use std::sync::atomic::Ordering;
+    let dir = tmp_dir("scene-between");
+    let path = dir.join("between.mov");
+    make_cut_movie(&path, &[(DemoScene::Dunes, 18), (DemoScene::Plasma, 18)], 128, 72);
+    let (mut s, _, _) = session_with(&[&path]);
+    let clips = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items.len();
+    let job = pending_job(&mut s, 9001, 18);
+    job.progress.finished.store(true, Ordering::Relaxed);
+    let listed = s.execute("jobs.list", json!({})).unwrap();
+    assert!(listed.as_array().unwrap().iter().any(|j| j["id"] == 9001 && j["finished"] == false), "{listed}");
+    assert_eq!(clips(&s), 1, "applied while jobs.list said it was running");
+    s.execute("jobs.cancel", json!({"job": 9001})).unwrap();
+    *job.result.lock().unwrap() = Some(Ok(filmcraft_export::Report::default()));
+    s.execute("sequence.inspect", json!({})).unwrap();
+    assert!(s.scene_jobs.is_empty());
+    assert_eq!(clips(&s), 1, "the cancel was lost");
 }
 
 #[test]
 fn a_cancel_after_the_detection_ended_changes_nothing() {
     // the results are in when `jobs.cancel` comes: the poll before the command must not apply them (#4145)
-    use std::sync::atomic::Ordering;
     let dir = tmp_dir("scene-late-cancel");
     let path = dir.join("late.mov");
     make_cut_movie(&path, &[(DemoScene::Dunes, 18), (DemoScene::Plasma, 18)], 128, 72);
     let (mut s, _, _) = session_with(&[&path]);
     let clips = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items.len();
     // control: the same ended job is applied by any other command
-    pending_job(&mut s, 9001, 18).finished.store(true, Ordering::Relaxed);
+    end(&pending_job(&mut s, 9001, 18));
     s.execute("sequence.inspect", json!({})).unwrap();
     assert_eq!(clips(&s), 2);
     s.execute("edit.undo", json!({})).unwrap();
     let rev = s.revision;
-    pending_job(&mut s, 9002, 18).finished.store(true, Ordering::Relaxed);
+    end(&pending_job(&mut s, 9002, 18));
     s.execute("jobs.cancel", json!({"job": 9002})).unwrap();
     assert!(s.scene_jobs.is_empty());
     assert_eq!(clips(&s), 1, "the cancelled detection cut the clip");
@@ -232,7 +258,6 @@ fn a_cancel_after_the_detection_ended_changes_nothing() {
 fn reopening_the_project_drops_a_pending_job() {
     // a job started on the old document must not cut the same clip in the reopened one when a later
     // command sees it end (#4145)
-    use std::sync::atomic::Ordering;
     let dir = tmp_dir("scene-epoch");
     let path = dir.join("epoch.mov");
     make_cut_movie(&path, &[(DemoScene::Dunes, 18), (DemoScene::Plasma, 18)], 128, 72);
@@ -241,19 +266,19 @@ fn reopening_the_project_drops_a_pending_job() {
     s.execute("file.saveAs", json!({"path": project})).unwrap();
     let clips = |s: &Session| s.active_sequence().unwrap().video_tracks[0].items.len();
     // control: left alone, the same job cuts the clip at the first command after it ends
-    let progress = pending_job(&mut s, 9001, 18);
+    let job = pending_job(&mut s, 9001, 18);
     s.execute("sequence.inspect", json!({})).unwrap();
     assert_eq!(clips(&s), 1, "still running");
-    progress.finished.store(true, Ordering::Relaxed);
+    end(&job);
     s.execute("sequence.inspect", json!({})).unwrap();
     assert_eq!(clips(&s), 2, "applied once it ended");
     s.execute("edit.undo", json!({})).unwrap();
     assert_eq!(clips(&s), 1);
     // the project is reopened while the job still runs: the reopened sequence has the same ids
-    let progress = pending_job(&mut s, 9002, 18);
+    let job = pending_job(&mut s, 9002, 18);
     s.execute("file.open", json!({"path": project})).unwrap();
     assert_eq!(clips(&s), 1);
-    progress.finished.store(true, Ordering::Relaxed);
+    end(&job);
     s.execute("sequence.inspect", json!({})).unwrap();
     assert!(s.scene_jobs.is_empty());
     assert_eq!(clips(&s), 1, "the reopened project is not cut");

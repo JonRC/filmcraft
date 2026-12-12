@@ -303,7 +303,9 @@ pub fn poll(s: &mut Session) {
     let mut i = 0;
     while i < s.scene_jobs.len() {
         let job = s.jobs.iter().find(|j| j.id == s.scene_jobs[i].job);
-        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed));
+        // ended, and its result in: `jobs.list` reports the job finished only from then on, and a
+        // cancel sent before that still reaches it (#4145)
+        let finished = job.is_none_or(|j| j.progress.finished.load(Ordering::Relaxed) && lock(&j.result).is_some());
         // cancelled before the results were applied: nothing changes
         let cancelled = job.is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
         if !finished {
