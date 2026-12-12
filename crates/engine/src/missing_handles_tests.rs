@@ -138,6 +138,17 @@ fn tail(s: &mut Session, clips: &[ClipId], frames: i64) {
     }
 }
 
+/// Play `clip` at `speed`, reversed or not, from `source_in` (sequence frames of media).
+fn play(s: &mut Session, clip: ClipId, speed: f64, reverse: bool, source_in: i64) {
+    let rate = s.sequence_rate();
+    s.edit_sequence("Speed", |q, _, _| {
+        let it = q.find_item_mut(clip).unwrap().1;
+        (it.speed, it.reverse, it.source_in) = (speed, reverse, rate.tick_of(source_in));
+        Ok(())
+    })
+    .unwrap();
+}
+
 /// `short` names the clip edges whose media stopped the move, and only those. When the next clip,
 /// the frame a clip keeps or a linked clip with less media stops it first, the media is not why.
 #[test]
@@ -190,6 +201,20 @@ fn short_names_only_the_media_that_stopped_the_move() {
             cmd: "timeline.roll",
             params: |[(v0, _), (v1, _)]| json!({"left": v0.0, "right": v1.0, "deltaFrames": 10}),
             short: |[(_, a0), _]| json!([short(a0, "out", 5)]),
+        },
+        Case {
+            name: "a reversed clip's Out edge plays the media before its In point",
+            setup: |s, [(v0, _), _]| play(s, v0, 1.0, true, 4),
+            cmd: "timeline.roll",
+            params: |[(v0, _), (v1, _)]| json!({"left": v0.0, "right": v1.0, "deltaFrames": 10}),
+            short: |[(v0, _), _]| json!([short(v0, "out", 6)]),
+        },
+        Case {
+            name: "at 200% ten frames of media last five sequence frames",
+            setup: |s, [_, (v1, _)]| play(s, v1, 2.0, false, 10),
+            cmd: "timeline.roll",
+            params: |[(v0, _), (v1, _)]| json!({"left": v0.0, "right": v1.0, "deltaFrames": -8, "followLinks": false}),
+            short: |[_, (v1, _)]| json!([short(v1, "in", 3)]),
         },
     ];
     for c in cases {
