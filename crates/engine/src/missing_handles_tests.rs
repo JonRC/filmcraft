@@ -110,6 +110,13 @@ fn short_frames_follow_the_frame_boundaries_at_an_odd_rate() {
     assert_ne!(rate.tick_of(1), rate.frame_duration(), "a frame is not a whole number of ticks");
     let r = s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "deltaFrames": -12})).unwrap();
     assert_eq!(r["short"], json!([short(v1, "in", 12), short(a1, "in", 12)]), "{r}");
+    // the count ends at the last missing tick: a shortfall up to a frame boundary is that many
+    // frames, one tick more starts the next frame
+    let one = rate.tick_of(1).0;
+    for (ticks, frames) in [(one - 1, 1), (one, 1), (one + 1, 2), (rate.tick_of(2).0, 2)] {
+        let r = s.execute("timeline.roll", json!({"left": v0.0, "right": v1.0, "delta": -ticks})).unwrap();
+        assert_eq!(r["short"], json!([short(v1, "in", frames), short(a1, "in", frames)]), "{ticks} ticks: {r}");
+    }
     // a two-frame dissolve centred on the cut plays one frame before the right clip's In point
     let r = s.execute("sequence.applyVideoTransition", json!({"clip": v1.0, "edge": "in", "frames": 2})).unwrap();
     assert_eq!(r["short"], json!([short(v1, "in", 1)]), "{r}");
