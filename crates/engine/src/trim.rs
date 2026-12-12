@@ -410,15 +410,18 @@ pub fn apply_default_transitions(s: &mut Session) -> Result<Value> {
 }
 
 fn apply_transitions(s: &mut Session) -> Result<Value> {
-    let pts = s.state.edit_points.clone();
+    let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+    let edges = s.state.edit_points.iter().filter_map(|ep| {
+        let (tid, _) = seq.find_item(ep.clip)?;
+        Some((seq.track(tid)?.kind, ep.clip, if ep.out { "out" } else { "in" }))
+    });
+    // one transition per cut, also when both of its sides are selected
+    let edges = crate::sequence_extras::one_per_cut(seq, edges.collect());
     let mut ids = Vec::new();
     let mut short = Vec::new();
-    for ep in &pts {
-        let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
-        let Some((tid, _)) = seq.find_item(ep.clip) else { continue };
-        let video = seq.track(tid).is_some_and(|t| t.kind == TrackKind::Video);
-        let cmd = if video { "sequence.applyVideoTransition" } else { "sequence.applyAudioTransition" };
-        if let Ok(r) = s.execute(cmd, json!({"clip": ep.clip.0, "edge": if ep.out { "out" } else { "in" }})) {
+    for (kind, clip, edge) in edges {
+        let cmd = if kind == TrackKind::Video { "sequence.applyVideoTransition" } else { "sequence.applyAudioTransition" };
+        if let Ok(r) = s.execute(cmd, json!({"clip": clip.0, "edge": edge})) {
             ids.push(r["transition"].clone());
             short.extend(r.get("short").and_then(Value::as_array).into_iter().flatten().cloned());
         }

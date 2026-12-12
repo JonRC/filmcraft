@@ -71,3 +71,30 @@ fn transitions_applied_to_a_selection_say_which_clips_are_short() {
     assert_eq!(r["transitions"].as_array().map(Vec::len), Some(3), "{r}: a fade in, the cut and a fade out");
     assert_eq!(r["short"], json!([short(v0, "out", 12), short(v1, "in", 12)]), "{r}");
 }
+
+/// Both sides of one cut selected as separate edit points are one cut: one transition, and each
+/// short edge once. The linked audio cut is a cut of its own.
+#[test]
+fn both_sides_of_a_cut_selected_get_one_transition() {
+    let pairs = |r: &Value| -> Vec<(u64, String)> {
+        let mut v: Vec<_> = r["short"].as_array().unwrap().iter().map(|e| (e["clip"].as_u64().unwrap(), e["edge"].as_str().unwrap().to_string())).collect();
+        v.sort();
+        v
+    };
+    for cmd in ["sequence.applyVideoTransition", "trim.applyDefaultTransition"] {
+        let mut s = Session::default();
+        let [(v0, a0), (v1, a1)] = cut(&mut s, false);
+        s.execute("trim.selectEditPoint", json!({"clip": v0.0, "edge": "out", "kind": "trim"})).unwrap();
+        s.execute("trim.selectEditPoint", json!({"clip": v1.0, "edge": "in", "kind": "trim", "add": true})).unwrap();
+        let r = s.execute(cmd, json!({})).unwrap();
+        let q = s.active_sequence().unwrap();
+        let on_tracks = q.video_tracks[0].transitions.len() + q.audio_tracks[0].transitions.len();
+        assert_eq!(r["transitions"].as_array().map(Vec::len), Some(on_tracks), "{cmd}: {r}");
+        let mut want = vec![(v0.0, "out".to_string()), (v1.0, "in".to_string())];
+        if cmd == "trim.applyDefaultTransition" {
+            want.extend([(a0.0, "out".to_string()), (a1.0, "in".to_string())]);
+        }
+        want.sort();
+        assert_eq!(pairs(&r), want, "{cmd}: {r}");
+    }
+}
