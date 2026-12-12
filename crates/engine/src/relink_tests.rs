@@ -379,6 +379,59 @@ fn relinking_to_another_frame_size_keeps_the_anchor_on_the_same_spot_of_the_pict
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A replacement that changes the aspect ratio scales the anchor by each axis on its own, in a clip
+/// of the item and in a clip of its subclip in another sequence, keyframes too; undo brings every
+/// animated value back.
+#[test]
+fn relinking_to_another_aspect_ratio_scales_the_anchor_per_axis_through_subclips_and_undoes() {
+    use filmcraft_geom::Vec2;
+    use filmcraft_project::{Keyframe, ParamValue, TrackKind};
+    let root = tmp_dir("relink-anchor-aspect");
+    std::fs::create_dir_all(root.join("proxy")).unwrap();
+    std::fs::create_dir_all(root.join("original")).unwrap();
+    let (proxy, original) = (root.join("proxy/a.mov"), root.join("original/a.mov"));
+    // 160×96 to 320×144: twice as wide, one and a half times as tall
+    make_movie(&proxy, DemoScene::Aurora, 160, 96, 12);
+    make_movie(&original, DemoScene::Aurora, 320, 144, 12);
+    let (mut s, items, seq) = session_with(&[&proxy]);
+    let r = s.execute("clip.makeSubclip", json!({"item": items[0].0, "startFrame": 2, "endFrame": 8})).unwrap();
+    let subclip = ItemId(r["item"].as_u64().unwrap());
+    let rate = FrameRate::FPS_24;
+    let mut p = (*s.project).clone();
+    let other = p.new_sequence("Other", filmcraft_project::SequenceSettings { width: 160, height: 96, frame_rate: rate, ..Default::default() }, 1, 1, None);
+    let range = filmcraft_time::TimeRange::new(filmcraft_time::Tick::ZERO, p.item(subclip).unwrap().duration());
+    let clip = p.make_track_item(subclip, TrackKind::Video, filmcraft_time::Tick::ZERO, range, rate).unwrap();
+    p.sequence_mut(other).unwrap().video_tracks[0].items.push(clip);
+    // both clips get an animated anchor: the centre, then a point of the user's own
+    let animated = vec![Vec2::new(80.0, 48.0), Vec2::new(40.0, 32.0)];
+    for q in [seq, other] {
+        let a = p.sequence_mut(q).unwrap().video_tracks[0].items[0].effect_mut("motion").unwrap().param_mut("anchor").unwrap();
+        a.value = ParamValue::Vec2(animated[0]);
+        a.keyframes = animated.iter().zip([0, 6]).map(|(v, f)| Keyframe::new(rate.tick_of(f), ParamValue::Vec2(*v))).collect();
+    }
+    s.project = std::sync::Arc::new(p);
+    let anchors = |s: &Session| -> Vec<(Vec2, Vec<Vec2>)> {
+        [seq, other]
+            .iter()
+            .map(|q| {
+                let clip = &s.project.sequence(*q).unwrap().video_tracks[0].items[0];
+                let a = clip.effect("motion").unwrap().param("anchor").unwrap();
+                (a.value.as_vec2().unwrap(), a.keyframes.iter().map(|k| k.value.as_vec2().unwrap()).collect())
+            })
+            .collect()
+    };
+    let before = anchors(&s);
+    assert_eq!(before, vec![(animated[0], animated.clone()); 2]);
+    s.execute("media.relink", json!({"item": items[0].0, "path": original.to_string_lossy(), "force": true})).unwrap();
+    assert_eq!(s.project.source_size(items[0]), Some((320, 144)));
+    let scaled = vec![Vec2::new(160.0, 72.0), Vec2::new(80.0, 48.0)];
+    assert_eq!(anchors(&s), vec![(scaled[0], scaled.clone()); 2], "x scaled by 2 and y by 1.5, in the item's clip and the subclip's");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(s.project.source_size(items[0]), Some((160, 96)));
+    assert_eq!(anchors(&s), before, "undo brings back every animated value");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn make_offline_shows_the_slate_until_relinked() {
     let root = tmp_dir("relink-offline");
