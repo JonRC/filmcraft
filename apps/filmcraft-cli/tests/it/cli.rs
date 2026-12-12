@@ -538,6 +538,13 @@ fn a_queued_export_reads_only_the_items_it_added() {
             wrong.push(format!("{name}: exit {:?}, stderr {stderr:?}", o.status.code()));
         }
     }
+    // nothing in `added`: a failure already in the app's queue is still not this call's
+    let addr = fake_app(json!({"added": [], "items": [item(1, "failed", "earlier-item.wav", &json!([]))], "warnings": []}));
+    let o = cli(&["--bridge", &addr, "--compact", "export", "new.wav", "--format", "wav", "--queue"]);
+    let stderr = String::from_utf8_lossy(&o.stderr).to_string();
+    if stderr.contains("earlier-item") {
+        wrong.push(format!("empty added: exit {:?}, stderr {stderr:?}", o.status.code()));
+    }
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
