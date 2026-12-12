@@ -708,12 +708,9 @@ fn offline_media(result: &Value) -> Vec<Value> {
 
 /// What the exports in a result reported about how they ran (hardware encoding asked for, but the
 /// software encoder ran): the warnings of a direct export's report (`result`), or of each queued
-/// item's. `export.queue.add` answers with the whole queue, so only the items it `added` count: one
-/// that finished earlier (in the app, with `--bridge`) is not this export's.
+/// item it added ([`added_items`]).
 fn export_warnings(result: &Value) -> Vec<&str> {
-    let added: Vec<&Value> = result.get("added").and_then(Value::as_array).into_iter().flatten().collect();
-    let queued = result.get("items").and_then(Value::as_array).into_iter().flatten().filter(|i| i.get("id").is_some_and(|id| added.contains(&id)));
-    let reports = std::iter::once(result).chain(queued).filter_map(|r| r.get("result"));
+    let reports = std::iter::once(result).chain(added_items(result)).filter_map(|r| r.get("result"));
     reports.filter_map(|r| r.get("warnings").and_then(Value::as_array)).flatten().filter_map(Value::as_str).collect()
 }
 
