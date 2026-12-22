@@ -879,3 +879,55 @@ fn a_project_reached_through_a_link_keeps_the_media_beside_its_file() {
     assert_eq!(files(&s.project), [moved.join("clip.mp4").to_string_lossy()], "after the folder moved");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The link a project was opened by, or a linked folder on the way to it, is pointed at another
+/// project: Save, and Auto Save of the current project, would replace that other project. They
+/// write nothing there; Save As, where the user names the file, does.
+#[cfg(unix)]
+#[test]
+fn a_save_never_replaces_the_project_its_link_was_pointed_at() {
+    use std::os::unix::fs::symlink;
+    let d = temp_dir("link-moved").canonicalize().unwrap();
+    for name in ["a", "b"] {
+        std::fs::create_dir_all(d.join(name)).unwrap();
+        let mut s = Session::default();
+        s.execute("file.newBin", json!({"name": format!("only in {name}")})).unwrap();
+        s.execute("file.saveAs", json!({"path": d.join(name).join("cut.fcproj").to_string_lossy()})).unwrap();
+    }
+    let read = |name: &str| std::fs::read_to_string(d.join(name).join("cut.fcproj")).unwrap();
+    // a link to the project, and a link to its folder
+    for (link, target, path) in [("latest.fcproj", "cut.fcproj", "latest.fcproj"), ("current", "", "current/cut.fcproj")] {
+        let point_at = |name: &str| {
+            let _ = std::fs::remove_file(d.join(link));
+            symlink(d.join(name).join(target), d.join(link)).unwrap();
+        };
+        let path = d.join(path).to_string_lossy().to_string();
+        let mut s = Session::default();
+        point_at("a");
+        s.execute("file.open", json!({"path": path})).unwrap();
+        s.execute("file.newBin", json!({"name": format!("saved through {link}")})).unwrap();
+        s.execute("file.save", json!({})).unwrap();
+        s.execute("file.newBin", json!({"name": format!("later, {link}")})).unwrap();
+
+        point_at("b");
+        let before = [read("a"), read("b")];
+        for params in [json!({}), json!({"path": path})] {
+            let e = s.execute("file.save", params).unwrap_err().to_string();
+            assert!(["a/cut.fcproj", "b/cut.fcproj", "Save As"].iter().all(|part| e.contains(part)), "{e}");
+        }
+        assert_eq!([read("a"), read("b")], before, "nothing was written");
+        assert!(s.is_dirty());
+
+        // the link is put back: this is the project's file again
+        point_at("a");
+        s.execute("file.save", json!({})).unwrap();
+        assert!(read("a").contains(&format!("later, {link}")));
+
+        point_at("b");
+        s.execute("file.saveAs", json!({"path": path})).unwrap();
+        assert!(read("b").contains(&format!("later, {link}")), "Save As names the file it replaces");
+        s.execute("file.newBin", json!({"name": "after Save As"})).unwrap();
+        s.execute("file.save", json!({})).unwrap();
+    }
+    let _ = std::fs::remove_dir_all(&d);
+}

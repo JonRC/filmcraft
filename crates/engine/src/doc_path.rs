@@ -113,6 +113,25 @@ pub(crate) fn document_of(path: &str) -> String {
     }
 }
 
+/// The file at `document`, every link on the way followed: what Save goes back to
+/// ([`crate::Session::project_file`]). `None` when there is no file there, or on the web.
+pub(crate) fn real_file(document: &str) -> Option<String> {
+    std::fs::canonicalize(document).ok()?.into_os_string().into_string().ok().map(ordinary_spelling)
+}
+
+/// Refuse to save the project back to `path`, which writes `document`, when that is now another
+/// file than `opened`, the one the project was opened from or last saved to: a link at `path` or a
+/// linked folder on the way was pointed elsewhere, and the save would replace a project that was
+/// never open. With no file there nothing is replaced, and the write itself reports a broken link.
+pub(crate) fn check_same_file(path: &str, document: &str, opened: Option<&str>) -> Result<(), String> {
+    match (real_file(document), opened) {
+        (Some(now), Some(opened)) if now != opened => Err(format!(
+            "{path} now leads to {now}, but this project was opened from or last saved to {opened}. Nothing was written there. Use File > Save As to choose where to save it"
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// `file`, a path the media pool opens, in the spelling a record of a read keeps
 /// ([`filmcraft_project::FileRecord::file`]): the path to the file it reaches now, symbolic links
 /// resolved (`std::fs::canonicalize`), so `link/..` names the file the open reaches, not the one a

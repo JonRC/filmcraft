@@ -698,6 +698,9 @@ pub struct Session {
     /// Folders the snapshots taken before a project was replaced went to, newest last: the only places
     /// besides the current project's own where `file.listAutoSaves` lists another project's versions.
     pub(crate) snapshot_dirs: Vec<std::path::PathBuf>,
+    /// The real file `path` led to when the project was opened or last saved. Save is refused when
+    /// `path` leads to another file by then, so it can't replace a project that was never open.
+    pub project_file: Option<String>,
     /// Schema version of the file at `path` as found on disk (older = upgraded on load; the first
     /// save over it keeps a backup of the original).
     pub loaded_schema: u32,
@@ -899,6 +902,7 @@ impl Session {
             prefs_path: None,
             persistence: None,
             snapshot_dirs: Vec::new(),
+            project_file: None,
             loaded_schema: filmcraft_format::SCHEMA_VERSION,
             previews: Arc::new(previews::PreviewStore::temp()),
             mixrec: Default::default(),
@@ -1008,7 +1012,7 @@ impl Session {
             return;
         }
         if dirty {
-            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone());
+            p.send_dirty(self.project.clone(), self.media.clone(), self.revision, self.path.clone(), self.project_file.clone());
         } else {
             p.send_clean();
         }

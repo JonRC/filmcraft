@@ -611,3 +611,41 @@ fn recovery_keeps_its_media_when_the_projects_link_was_pointed_elsewhere() {
     c.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// "Auto Save also saves the current project" and a Save after a recovery, with the project's link
+/// pointed at another project meanwhile: neither replaces that project.
+#[cfg(unix)]
+#[test]
+fn auto_save_and_a_recovered_project_do_not_replace_the_project_a_link_was_pointed_at() {
+    let d = temp_dir("link-moved-auto").canonicalize().unwrap();
+    for name in ["a", "b"] {
+        demo().execute("file.saveAs", json!({"path": d.join(format!("{name}.fcproj")).to_string_lossy()})).unwrap();
+    }
+    let link = d.join("latest.fcproj");
+    let point_at = |name: &str| {
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(format!("{name}.fcproj"), &link).unwrap();
+    };
+    let other = std::fs::read(d.join("b.fcproj")).unwrap();
+    point_at("a");
+    let mut a = Session::default();
+    start(&mut a, &d.join("data"));
+    a.execute("prefs.set", json!({"values": {"autoSave.saveCurrentProject": true}})).unwrap();
+    a.execute("file.open", json!({"path": link.to_string_lossy()})).unwrap();
+    a.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+    point_at("b");
+    a.execute("file.autoSaveNow", json!({})).unwrap();
+    assert_eq!(std::fs::read(d.join("b.fcproj")).unwrap(), other, "Auto Save");
+    assert!(a.is_dirty(), "the project file is not saved");
+    let rev = a.revision;
+    wait_for("journal", || journaled(&mut a) == rev);
+    a.persistence.take().unwrap().simulate_crash();
+
+    let mut c = Session::default();
+    start(&mut c, &d.join("data"));
+    c.execute("file.recover", json!({})).unwrap();
+    assert!(c.execute("file.save", json!({})).unwrap_err().to_string().contains("Save As"));
+    assert_eq!(std::fs::read(d.join("b.fcproj")).unwrap(), other, "Save after a recovery");
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}

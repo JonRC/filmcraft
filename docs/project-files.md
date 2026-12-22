@@ -352,7 +352,10 @@ to avoid that ([agents.md](agents.md)); the desktop app and `mcp` sessions don't
 
 A save through a symbolic link follows it. The file the link points to is replaced, with the temp file
 in that file's folder, and the link stays as it was. A link to a file that doesn't exist is an error,
-and nothing is written.
+and nothing is written. Save is also an error, and writes nothing, when the project's path now leads to
+another file than the one it was opened from or last saved to, because a link to the project or to a
+folder on the way was pointed elsewhere. The message names both files. Save As still writes to any path.
+The same goes for **Auto Save also saves the current project**, which then only keeps its own copies.
 
 ## Commands
 

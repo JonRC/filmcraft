@@ -2120,15 +2120,15 @@ fn build() -> Vec<CommandSpec> {
         }),
         cmd!("file.save", "Save", ["File"], Some("Cmd+S"), r#"{"path":str?}"#, always, |s, p| {
             let path = str_p(p, "path").map(str::to_string).or_else(|| s.path.clone()).ok_or_else(|| bad("file.save", "no path (use Save As)"))?;
-            write_project(s, &path, true)
+            write_project(s, &path, Save::Back)
         }),
         cmd!("file.saveAs", "Save As…", ["File"], Some("Cmd+Shift+S"), r#"{"path":str}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveAs", "need `path`"))?.to_string();
-            write_project(s, &path, true)
+            write_project(s, &path, Save::As)
         }),
         cmd!("file.saveCopy", "Save a Copy…", ["File"], Some("Cmd+Alt+S"), r#"{"path":str}"#, always, |s, p| {
             let path = str_p(p, "path").ok_or_else(|| bad("file.saveCopy", "need `path`"))?.to_string();
-            write_project(s, &path, false)
+            write_project(s, &path, Save::Copy)
         }),
         cmd!("file.revert", "Revert", ["File"], None, "{}", has_saved_path, |s, _| {
             let path = s.path.clone().ok_or_else(|| bad("file.revert", "project was never saved"))?;
@@ -5842,9 +5842,20 @@ pub fn secs(s: f64) -> Tick {
 
 // ---------- project files ----------
 
-/// Serialize the project in the current schema and write it (atomically) to `path`. `adopt` =
-/// Save / Save As (the file becomes the project's path and the project is clean); otherwise Save a
-/// Copy. The first save over a file upgraded from an older schema keeps the original as
+/// Which command writes the project ([`write_project`]).
+#[derive(Clone, Copy, PartialEq)]
+enum Save {
+    /// Save: back to the file the project came from.
+    Back,
+    /// Save As: to a file the user chose.
+    As,
+    /// Save a Copy.
+    Copy,
+}
+
+/// Serialize the project in the current schema and write it (atomically) to `path`. After Save and
+/// Save As the file becomes the project's path and the project is clean. Save is refused when
+/// `path` leads to another file than the project came from ([`Session::project_file`]). The first save over a file upgraded from an older schema keeps the original as
 /// `<name> (schema vN backup).fcproj`.
 /// A project is named after its file (as in Premiere): `/a/b/Trailer v2.fcproj` → `Trailer v2`.
 fn project_name_for(path: &str) -> Option<String> {
@@ -5857,7 +5868,8 @@ fn name_project(p: &mut filmcraft_project::Project, name: String) {
     p.name = name;
 }
 
-fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
+fn write_project(s: &mut Session, path: &str, save: Save) -> Result<Value> {
+    let adopt = save != Save::Copy;
     let t0 = web_time::Instant::now();
     #[cfg(not(target_arch = "wasm32"))]
     if crate::folder_edit::is_manifest(path) {
@@ -5865,6 +5877,10 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             return s.save_folder(path);
         }
         return Err(EngineError::Other("Save a standard copy as .fcproj, outside the project folder".into()));
+    }
+    let document = crate::doc_path::document_of(path);
+    if save == Save::Back && s.path.as_deref() == Some(path) {
+        crate::doc_path::check_same_file(path, &document, s.project_file.as_deref()).map_err(EngineError::Other)?;
     }
     // Save As renames the project after its new file (not an edit: no undo step, not dirty).
     let mut renamed_from = None;
@@ -5880,7 +5896,6 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let view = s.project_view();
     // media paths are stored relative to the file when they can be (#3067): the session's project
     // keeps its own paths
-    let document = crate::doc_path::document_of(path);
     let stored = crate::doc_path::project_for_document(&s.project, Some(&document), |p| s.media.follow(p));
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
@@ -5912,6 +5927,7 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
             s.folder = None;
         }
         s.path = Some(path.to_string());
+        s.project_file = crate::doc_path::real_file(&document);
         s.previews_follow_path();
         s.note_recent_project();
         s.saved_revision = s.revision;
@@ -6031,6 +6047,7 @@ fn install_with_migration(s: &mut Session, mut proj: Project, path: Option<Strin
         s.previews.set_dir(Some(crate::project_tools::previews_dir_for(&s.project, p, &s.prefs.auto_save.scratch_folders)));
     }
     s.path = path;
+    s.project_file = None;
     s.revision += 1;
     // A recovered project is unsaved: its saved revision is one that never existed.
     s.saved_revision = if clean { s.revision } else { 0 };
@@ -6085,6 +6102,7 @@ fn install_loaded(
         s.events.push(crate::Event::OpenSequence(seq));
     }
     s.note_recent_project();
+    s.project_file = crate::doc_path::real_file(document);
     s.loaded_schema = from;
     if migrated {
         s.toast(format!("Upgraded project from schema v{from} to v{}; the original is kept as a backup when you save", filmcraft_format::SCHEMA_VERSION));
@@ -6104,6 +6122,7 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    s.project_file = c.meta.project_file.clone();
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
