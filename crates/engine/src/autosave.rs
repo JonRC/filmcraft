@@ -663,6 +663,9 @@ pub struct JournalMeta {
     pub revision: u64,
     pub project_name: String,
     pub project_path: Option<String>,
+    /// Schema of the file at `project_path` ([`crate::Session::loaded_schema`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loaded_schema: Option<u32>,
     pub generator: String,
     pub bytes: usize,
     /// True when the app was closed normally while changes were unsaved (no crash).
@@ -817,6 +820,8 @@ struct Snapshot {
     media: Arc<crate::MediaPool>,
     revision: u64,
     path: Option<String>,
+    /// [`crate::Session::loaded_schema`]
+    loaded_schema: u32,
 }
 
 enum Msg {
@@ -967,8 +972,8 @@ impl Persistence {
         })
     }
 
-    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>) {
-        self.send(Msg::Dirty(Snapshot { project, media, revision, path }));
+    pub(crate) fn send_dirty(&self, project: Arc<Project>, media: Arc<crate::MediaPool>, revision: u64, path: Option<String>, loaded_schema: u32) {
+        self.send(Msg::Dirty(Snapshot { project, media, revision, path, loaded_schema }));
     }
 
     pub(crate) fn send_clean(&self) {
@@ -1259,6 +1264,7 @@ impl Worker {
         meta.revision = s.revision;
         meta.project_name = s.project.name.clone();
         meta.project_path = s.path.clone();
+        meta.loaded_schema = Some(s.loaded_schema);
         let start = Instant::now();
         let mut serialize_ms = 0.0;
         let r = (|| -> io::Result<usize> {
@@ -1365,7 +1371,10 @@ impl Worker {
                 {
                     let document = crate::doc_path::document_of(p);
                     let stored = crate::doc_path::project_for_document(&s.project, Some(&document), |x| s.media.follow(x));
-                    match filmcraft_format::atomic_write(Path::new(&document), &filmcraft_format::encode(&stored, false)) {
+                    let saved = crate::commands::keep_old_version(&crate::FsServices, &document, s.loaded_schema).and_then(|_| {
+                        filmcraft_format::atomic_write(Path::new(&document), &filmcraft_format::encode(&stored, false)).map_err(|e| e.to_string())
+                    });
+                    match saved {
                         Ok(()) => {
                             let _ = self.events.send(WorkerEvent::SavedProject { path: p.clone(), revision: s.revision });
                         }

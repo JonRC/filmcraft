@@ -133,7 +133,11 @@ build would load the file but silently drop new fields on its next save.
 
 When you open an older file FilmCraft says so ("Upgraded project from schema v1 to v2"). The file
 on disk is unchanged until you save. The **first save over it** keeps the original next to it as
-`<name> (schema v1 backup).fcproj`, so an older FilmCraft can still open your work.
+`<name> (schema v1 backup).fcproj`, so an older FilmCraft can still open your work. This includes a
+save by **Auto Save also saves the current project** and a save after crash recovery. If a backup of
+another file has that name, the new one is `<name> (schema v1 backup 2).fcproj`. If FilmCraft can't read
+the original or can't write the backup, it doesn't save over the original, and says why. **Save As** to
+another file still works.
 
 ### Newer files
 

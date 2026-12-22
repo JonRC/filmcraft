@@ -611,3 +611,45 @@ fn recovery_keeps_its_media_when_the_projects_link_was_pointed_elsewhere() {
     c.shutdown();
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// "Auto Save also saves the current project" and a Save after a recovery are first saves over a
+/// project from an older version too: its original is kept.
+#[test]
+fn auto_save_and_a_recovered_project_keep_the_original_of_an_older_project() {
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(&fixture).unwrap();
+    let d = temp_dir("legacy-auto");
+    let session = |name: &str, save_current: bool| {
+        std::fs::create_dir_all(d.join(name)).unwrap();
+        let path = d.join(name).join("old.fcproj");
+        std::fs::write(&path, &original).unwrap();
+        let mut s = Session::default();
+        start(&mut s, &d.join(name).join("data"));
+        s.execute("prefs.set", json!({"values": {"autoSave.saveCurrentProject": save_current}})).unwrap();
+        s.execute("file.open", json!({"path": path.to_string_lossy()})).unwrap();
+        s.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+        s
+    };
+    let backup = |name: &str| std::fs::read(d.join(name).join("old (schema v1 backup).fcproj")).ok();
+
+    let mut a = session("auto", true);
+    a.execute("file.autoSaveNow", json!({})).unwrap();
+    assert_ne!(std::fs::read(d.join("auto/old.fcproj")).unwrap(), original, "Auto Save wrote the project");
+    assert_eq!(backup("auto").as_ref(), Some(&original), "Auto Save");
+    // the next Save finds the current schema on disk: not another original
+    a.execute("file.newBin", json!({"name": "More"})).unwrap();
+    assert!(a.execute("file.save", json!({})).unwrap()["backup"].is_null());
+    a.shutdown();
+
+    let mut b = session("recover", false);
+    let rev = b.revision;
+    wait_for("journal", || journaled(&mut b) == rev);
+    b.persistence.take().unwrap().simulate_crash();
+    let mut c = Session::default();
+    start(&mut c, &d.join("recover/data"));
+    c.execute("file.recover", json!({})).unwrap();
+    c.execute("file.save", json!({})).unwrap();
+    assert_eq!(backup("recover").as_ref(), Some(&original), "Save after a recovery");
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(&d);
+}

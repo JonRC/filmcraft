@@ -879,3 +879,45 @@ fn a_project_reached_through_a_link_keeps_the_media_beside_its_file() {
     assert_eq!(files(&s.project), [moved.join("clip.mp4").to_string_lossy()], "after the folder moved");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The first save over a project from an older version keeps its bytes, or is not made.
+#[test]
+fn a_save_never_replaces_an_older_project_that_has_no_backup() {
+    let d = temp_dir("legacy-backup");
+    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../format/tests/fixtures/v1-edit.fcproj");
+    let original = std::fs::read(&fixture).unwrap();
+    let path = d.join("old.fcproj");
+    let p = path.to_string_lossy().to_string();
+    let edited = || {
+        std::fs::write(&path, &original).unwrap();
+        let mut s = Session::default();
+        s.execute("file.open", json!({"path": p})).unwrap();
+        s.execute("file.newBin", json!({"name": "Selects"})).unwrap();
+        s
+    };
+
+    // It can't be read by the time it is saved (here: over the size limit, as mode 0 doesn't stop root).
+    let mut s = edited();
+    let too_big = filmcraft_format::MAX_PROJECT_BYTES + 1;
+    std::fs::File::options().write(true).open(&path).unwrap().set_len(too_big).unwrap();
+    let e = s.execute("file.save", json!({})).unwrap_err().to_string();
+    assert!(e.contains("older FilmCraft") && e.contains("Save As"), "{e}");
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), too_big, "the original was replaced");
+    assert!(s.is_dirty());
+    s.execute("file.saveAs", json!({"path": d.join("new.fcproj").to_string_lossy()})).unwrap();
+
+    // A backup of an earlier file with this name is there: both are kept.
+    let first = d.join("old (schema v1 backup).fcproj");
+    std::fs::write(&first, b"an earlier project").unwrap();
+    let backup = edited().execute("file.save", json!({})).unwrap()["backup"].as_str().map(str::to_string).expect("no backup");
+    assert_eq!(std::fs::read(&backup).unwrap(), original);
+    assert_eq!(std::fs::read(&first).unwrap(), b"an earlier project");
+    // The same file again: its backup is there already.
+    assert!(edited().execute("file.save", json!({})).unwrap()["backup"].is_null());
+
+    // A file that is gone is written again, with nothing to back up.
+    let mut s = edited();
+    std::fs::remove_file(&path).unwrap();
+    assert!(s.execute("file.save", json!({})).unwrap()["backup"].is_null());
+    let _ = std::fs::remove_dir_all(&d);
+}

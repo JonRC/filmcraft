@@ -5885,15 +5885,8 @@ fn write_project(s: &mut Session, path: &str, adopt: bool) -> Result<Value> {
     let bytes = filmcraft_format::encode_with_view(&stored, Some(&view), false);
     let mut backup = None;
     let written = (|| -> Result<()> {
-        if adopt && s.path.as_deref() == Some(path) && s.loaded_schema < filmcraft_format::SCHEMA_VERSION {
-            // beside the file it is a copy of: its media paths start there
-            let b = schema_backup_path(&document, s.loaded_schema);
-            if s.services.read_file(&b).is_err()
-                && let Ok(old) = s.services.read_file_bounded(&document, filmcraft_format::MAX_PROJECT_BYTES)
-            {
-                s.services.write_file(&b, &old).map_err(|e| EngineError::Other(format!("{b}: {e}")))?;
-                backup = Some(b);
-            }
+        if adopt && s.path.as_deref() == Some(path) {
+            backup = keep_old_version(&*s.services, &document, s.loaded_schema).map_err(EngineError::Other)?;
         }
         s.services.write_file(&document, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     })();
@@ -5982,9 +5975,46 @@ fn new_project(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"name": name, "revision": s.revision, "snapshot": snapshot, "path": path}))
 }
 
-fn schema_backup_path(path: &str, schema: u32) -> String {
-    let stem = path.strip_suffix(".fcproj").unwrap_or(path);
-    format!("{stem} (schema v{schema} backup).fcproj")
+/// Before the first save over the project file `document`, opened in the older schema `schema`,
+/// copy it to `<name> (schema vN backup).fcproj` beside it (its media paths start there) and return
+/// that path. `None` when the save loses nothing: there is no file, it is in the current schema by
+/// now, or a backup holds the same bytes. An error when the copy can't be made: that file is the
+/// only one an older FilmCraft can open, so the caller must not write over it.
+pub(crate) fn keep_old_version(files: &dyn crate::Services, document: &str, schema: u32) -> std::result::Result<Option<String>, String> {
+    if schema >= filmcraft_format::SCHEMA_VERSION {
+        return Ok(None);
+    }
+    let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+    let failed = |e: std::io::Error| {
+        format!(
+            "{document} was saved by an older FilmCraft, and it can't be backed up before it is replaced: {e}. It was not saved. Use File > Save As to save to another file"
+        )
+    };
+    let old = match files.read_file_bounded(document, filmcraft_format::MAX_PROJECT_BYTES) {
+        Ok(old) => old,
+        Err(e) if missing(&e) => return Ok(None),
+        Err(e) => return Err(failed(e)),
+    };
+    // written since by another session or by Auto Save, which kept the original
+    if serde_json::from_slice(&old).is_ok_and(|doc| filmcraft_format::detect_version(&doc).is_ok_and(|v| v >= filmcraft_format::SCHEMA_VERSION)) {
+        return Ok(None);
+    }
+    let stem = document.strip_suffix(".fcproj").unwrap_or(document);
+    let mut backup = format!("{stem} (schema v{schema} backup).fcproj");
+    let mut n = 1;
+    loop {
+        match files.read_file(&backup) {
+            Ok(kept) if kept == old => return Ok(None),
+            Err(e) if missing(&e) => break,
+            // the backup of an earlier file of this name: it stays too
+            Ok(_) => n += 1,
+            Err(_) if n < 100 => n += 1,
+            Err(e) => return Err(failed(e)),
+        }
+        backup = format!("{stem} (schema v{schema} backup {n}).fcproj");
+    }
+    files.write_file(&backup, &old).map_err(failed)?;
+    Ok(Some(backup))
 }
 
 /// Make `proj` the session's project (fresh history, media pool and editor state). Its relative
@@ -6104,6 +6134,8 @@ fn recover(s: &mut Session, id: Option<&str>) -> Result<Value> {
     let saved_at = per.local_time(c.meta.saved_unix);
     let loaded = crate::autosave::load_candidate(&c).map_err(EngineError::Other)?;
     install_project(s, loaded.project, c.meta.project_path.clone(), false);
+    // The file on disk is still the one the lost session opened.
+    s.loaded_schema = c.meta.loaded_schema.unwrap_or(filmcraft_format::SCHEMA_VERSION);
     // Resolve media against the source first. Recovery owns no live folder revision.
     #[cfg(not(target_arch = "wasm32"))]
     if s.path.as_deref().is_some_and(crate::folder_edit::is_manifest) {
